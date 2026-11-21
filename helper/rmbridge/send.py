@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import cloud, config
+from . import cloud, config, links
 
 # Paper Pro screen: 1620x2160 px at 229 ppi.
 PAGE_W = 1620 * 72 / 229
@@ -18,6 +18,9 @@ PAGE_H = 2160 * 72 / 229
 DIRECT = {".pdf", ".epub"}
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 TEXT = {".txt", ".md", ".markdown", ".html", ".htm"}
+# One send of a folder: enough for a course pack, short of a whole disk.
+MAX_FOLDER_FILES = 200
+MAX_FOLDER_DEPTH = 8
 
 READING_CSS = """
 body { font-family: serif; font-size: 12pt; line-height: 1.45; color: #111; }
@@ -154,6 +157,40 @@ def send_file(src: Path, folder: str | None = None, name: str | None = None) -> 
             "folder": folder}
 
 
+def sendable(name: str) -> bool:
+    """A kind of file the tablet takes, and not a download still in progress."""
+    return (os.path.splitext(name)[1].lower() in DIRECT | IMAGES | TEXT
+            and not name.endswith((".part", ".crdownload")))
+
+
+def folder_plan(src: Path, folder: str) -> list[tuple[Path, str]]:
+    """(file, cloud folder) for everything sendable under a local folder.
+
+    The folder becomes a tablet folder of the same name inside `folder`, and
+    its subfolders become subfolders. Hidden entries and links are skipped
+    (a link could lead back up the tree, or out of what was picked). Raises
+    ValueError when there is more than one send should carry."""
+    top = "/".join(part for part in (folder.strip("/"), cloud.safe_filename(src.name)) if part)
+    plan: list[tuple[Path, str]] = []
+
+    def walk(directory: Path, cloud_folder: str, depth: int) -> None:
+        with os.scandir(directory) as it:
+            entries = sorted(it, key=lambda e: (e.name.casefold(), e.name))
+        for e in entries:
+            if e.name.startswith(".") or e.is_symlink():
+                continue
+            if e.is_dir(follow_symlinks=False):
+                if depth < MAX_FOLDER_DEPTH:
+                    walk(Path(e.path), cloud_folder + "/" + cloud.safe_filename(e.name), depth + 1)
+            elif e.is_file(follow_symlinks=False) and sendable(e.name):
+                if len(plan) >= MAX_FOLDER_FILES:
+                    raise ValueError(f"more than {MAX_FOLDER_FILES} files in {src.name}; send it in parts")
+                plan.append((Path(e.path), cloud_folder))
+
+    walk(src, top, 1)
+    return plan
+
+
 def latest_screenshot() -> Path | None:
     folder = Path(os.environ.get("OMARCHY_SCREENSHOT_DIR") or os.environ.get("XDG_PICTURES_DIR") or Path.home() / "Pictures")
     candidates = [p for p in folder.glob("screenshot-*") if p.suffix.lower() in IMAGES]
@@ -167,18 +204,45 @@ def cmd_send(args: argparse.Namespace) -> dict:
     from .cli import notify
     from .library import fetch_library
     results, errors = [], []
-    for f in args.files:
-        src = Path(f).expanduser()
+
+    def send(src: Path, folder: str | None, name: str | None = None) -> None:
         try:
-            results.append(send_file(src, args.folder, args.name if len(args.files) == 1 else None))
+            result = send_file(src, folder, name)
         except (ValueError, cloud.CloudError, OSError) as e:
             errors.append({"file": str(src), "error": str(e)})
+            return
+        results.append(result)
+        try:
+            # So a file manager can show that this file is on the tablet.
+            links.record(src, result.get("id") or "", links.SENT, folder=result.get("folder") or "")
+        except OSError:
+            pass
+
+    for f in args.files:
+        src = Path(f).expanduser()
+        if not src.is_dir():
+            send(src, args.folder, args.name if len(args.files) == 1 else None)
+            continue
+        base = config.load_settings()["uploadFolder"] if args.folder is None else args.folder
+        try:
+            plan = folder_plan(src, base)
+        except (ValueError, OSError) as e:
+            errors.append({"file": str(src), "error": str(e)})
+            continue
+        if not plan:
+            errors.append({"file": str(src), "error": f"nothing in {src.name} can be sent; PDF, EPUB, images, "
+                                                      "text and Markdown work"})
+        for file, cloud_folder in plan:
+            send(file, cloud_folder)
     if results:
         fetch_library()
     if args.notify:
+        names = ", ".join(r["name"] for r in results[:3]) + ("…" if len(results) > 3 else "")
         if results and not errors:
-            names = ", ".join(r["name"] for r in results[:3]) + ("…" if len(results) > 3 else "")
-            notify("Sent to reMarkable", names)
+            notify("Sent to reMarkable", f"{len(results)} documents: {names}" if len(results) > 3 else names)
+        elif results:
+            notify(f"Sent {len(results)} of {len(results) + len(errors)} to reMarkable",
+                   f"{Path(errors[0]['file']).name}: {errors[0]['error']}", urgency="critical")
         elif errors:
             notify("Couldn't send to reMarkable", errors[0]["error"], urgency="critical")
     return {"ok": not errors, "sent": results, "errors": errors,
@@ -199,39 +263,37 @@ def cmd_screenshot(args: argparse.Namespace) -> dict:
     return {"ok": True, "sent": [result]}
 
 
+ALL_FILES = ("All files", ["*"])
+
+
 def pick_files() -> list[str]:
-    """Ask with the desktop's file chooser (zenity); [] when cancelled."""
-    import shutil
-    import subprocess
-    if not shutil.which("zenity"):
-        raise ValueError("no file chooser available (install zenity) — drag files onto the library window instead")
-    patterns = " ".join(f"*{e} *{e.upper()}" for e in sorted(DIRECT | IMAGES | TEXT))
-    proc = subprocess.run(
-        ["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Send to reMarkable",
-         f"--file-filter=Documents and images | {patterns}", "--file-filter=All files | *"],
-        capture_output=True, text=True,
-    )
-    return [l for l in proc.stdout.splitlines() if l.strip()] if proc.returncode == 0 else []
+    """Ask with the desktop's file chooser; [] when cancelled."""
+    from . import chooser
+    try:
+        return chooser.choose("Send to reMarkable", multiple=True, filters=[
+            ("Documents and images", chooser.patterns(DIRECT | IMAGES | TEXT)), ALL_FILES])
+    except chooser.Unavailable as e:
+        raise ValueError(str(e)) from e
 
 
 def cmd_pick(args: argparse.Namespace) -> dict:
     """Just ask for a file (for sleep screens, templates); returns its path."""
-    import shutil
-    import subprocess
-    if not shutil.which("zenity"):
-        return {"ok": False, "error": "no file chooser available (install zenity)"}
-    filters = {"image": "Images | *.png *.PNG *.jpg *.JPG *.jpeg *.JPEG",
-               "template": "Templates | *.svg *.SVG *.png *.PNG",
-               "any": "All files | *"}
-    proc = subprocess.run(["zenity", "--file-selection", f"--title={args.title}",
-                           f"--file-filter={filters.get(args.kind, filters['any'])}"],
-                          capture_output=True, text=True)
-    paths = [l for l in proc.stdout.splitlines() if l.strip()] if proc.returncode == 0 else []
+    from . import chooser
+    filters = {"image": [("Images", chooser.patterns(["png", "jpg", "jpeg"]))],
+               "template": [("Templates", chooser.patterns(["svg", "png"]))],
+               "any": [ALL_FILES]}
+    try:
+        paths = chooser.choose(args.title, filters=filters.get(args.kind, filters["any"]))
+    except chooser.Unavailable as e:
+        return {"ok": False, "error": str(e)}
     return {"ok": True, "paths": paths, "cancelled": not paths}
 
 
 def cmd_send_pick(args: argparse.Namespace) -> dict:
-    files = pick_files()
+    try:
+        files = pick_files()
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
     if not files:
         return {"ok": True, "sent": [], "errors": [], "cancelled": True}
     args.files = files
@@ -250,7 +312,8 @@ def register(sub) -> None:
     p.add_argument("--notify", action="store_true")
     p.set_defaults(func=cmd_send_pick)
 
-    p = sub.add_parser("send", help="send files to the tablet (PDF, EPUB, images, text, Markdown)")
+    p = sub.add_parser("send", help="send files to the tablet (PDF, EPUB, images, text, Markdown); "
+                                    "a folder is sent as a tablet folder of the same name")
     p.add_argument("files", nargs="+")
     p.add_argument("--folder", help='cloud folder ("" = top level); default from settings')
     p.add_argument("--name", help="document name on the tablet (single file only)")

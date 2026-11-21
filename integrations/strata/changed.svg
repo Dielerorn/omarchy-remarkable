@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <!-- On the tablet, but the two copies no longer match. -->
+  <circle cx="24" cy="24" r="21" fill="#e08a1e" stroke="#17110a" stroke-opacity=".55" stroke-width="3"/>
+  <circle cx="24" cy="24" r="8" fill="#fff"/>
+</svg>

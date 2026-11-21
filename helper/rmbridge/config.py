@@ -59,6 +59,9 @@ DEFAULTS: dict[str, Any] = {
     "notifyNewNotes": True,
     "mirrorEnabled": False,
     "sendFolderEnabled": True,
+    # Strata's Send to… menu: list the tablet's folders (off: one entry that
+    # sends to uploadFolder). Read by integrations/strata/provider.py.
+    "strataFolders": True,
     "printerEnabled": True,
     "usbAutoBackup": False,
     # Handwriting to text.

@@ -24,7 +24,11 @@ that app does, and adds a few things it doesn't do.
 
 **Send things to the tablet**
 - Files: PDF and EPUB as they are. Images, text, Markdown and HTML become
-  tablet-sized PDFs.
+  tablet-sized PDFs. Pick them with your desktop's own file dialog, or drop them
+  on the window.
+- Folders: `omarchy-remarkable send <folder>` sends a folder as a tablet folder of
+  the same name, subfolders included (up to 200 documents at a time; hidden files
+  and links are skipped).
 - Web pages: a clean, readable EPUB or PDF of an article. From the window, the
   popout, or the link on your clipboard.
 - Screenshots: sends your newest Omarchy or Framelet screenshot.
@@ -37,6 +41,17 @@ that app does, and adds a few things it doesn't do.
   Subfolders become tablet folders.
 - "Send to reMarkable" in your file manager's Open With menu (turn it on under
   Settings → Desktop).
+- **Strata file manager** (turn it on under Settings → Desktop):
+  - Right-click files or folders, then **Send to… → reMarkable**, and pick the top
+    level or one of the tablet's folders. The upload runs in the background and a
+    notification tells you when it has arrived.
+  - Right-click the empty space in any folder, then **Get a recent document**: the
+    notebook or book you pick is saved there as a PDF with your handwriting.
+    Getting it again later updates that file, unless you have changed it; then it
+    writes a new numbered copy next to it.
+  - Files that are on the tablet carry a green badge. It turns amber when the two
+    copies stop matching: you changed a file after sending it, or wrote on a
+    document after saving it.
 
 **Notes, handwriting and search**
 - Markdown notes: one note per document with typed text, highlights (with their
@@ -101,6 +116,10 @@ Then:
    the exact command to run as root in a terminal, once.
 4. Optional: under Settings → Desktop, add "Send to reMarkable" to Open With menus and
    put the `omarchy-remarkable` command on your PATH.
+5. Optional, if you use the [Strata](https://github.com/lgse/strata) file manager:
+   under Settings → Desktop, add reMarkable to Strata. Then restart
+   Strata, or press **Refresh** under its Settings → Integrations. After a plugin
+   update the same row offers **Update**.
 
 The first run takes a minute: `uv` downloads the Python libraries into
 `~/.local/share/omarchy-remarkable/venv`, and the plugin downloads a pinned,
@@ -152,7 +171,7 @@ omarchy-remarkable ssh info
 | Settings | `~/.config/omarchy-remarkable/settings.json` (edit in the window) |
 | Cloud login, SSH key | `~/.config/omarchy-remarkable/` (owner-only files) |
 | Downloads, page images | `~/.cache/omarchy-remarkable/` (safe to delete) |
-| Python env, rmapi, search index, transcripts | `~/.local/share/omarchy-remarkable/` |
+| Python env, rmapi, search index, transcripts, the list of sent and saved files | `~/.local/share/omarchy-remarkable/` |
 | Your exports, notes, local copy, send folder, backups | `~/reMarkable/` (change in Settings) |
 
 The helper never writes inside the plugin folder. Writing there would make the
@@ -163,6 +182,8 @@ Omarchy shell reload every plugin.
 ```sh
 # Take out the Open With entry and the command link, if you added them
 ~/.config/omarchy/plugins/dielerorn.remarkable/bin/omarchy-remarkable desktop remove
+# Take reMarkable out of Strata, if you added it
+~/.config/omarchy/plugins/dielerorn.remarkable/bin/omarchy-remarkable strata remove
 # Take the printer out of print dialogs, if you added it
 ~/.config/omarchy/plugins/dielerorn.remarkable/bin/omarchy-remarkable printer remove
 # Sign this computer out of your reMarkable cloud
@@ -200,7 +221,8 @@ tablet until you delete it or reset the tablet. It's the line ending in
   open yourself (an export you open in your PDF viewer, or files you send from
   your file manager's Open With menu), whose paths reach those programs the usual
   way. The names of custom templates you add in developer mode are also part of
-  the command sent to the tablet over ssh.
+  the command sent to the tablet over ssh. Files sent or saved from Strata
+  are not an exception: their names go to the helper on standard input.
 
 ## How it works
 
@@ -218,6 +240,24 @@ tablet until you delete it or reset the tablet. It's the line ending in
     cloud document that already has one in its name can't be moved or renamed
     from here; rename it on the tablet first.
   - Pages are drawn with rmscene and PyMuPDF.
+- **Strata provider** (`integrations/strata/provider.py`, standard library only):
+  Strata starts it and asks it for menu entries and badges in JSON lines
+  ([its file provider protocol](https://github.com/lgse/strata/blob/main/docs/file-providers.md)).
+  It answers from the settings, the cached library and the list of sent and saved
+  files, plus the names and dates of what you selected. It never goes online and
+  never reads a file's contents. Send to… is offered only when every selected
+  item is a file the tablet takes or a folder that may hold some. A click is
+  checked against the selection as it was when the menu opened, then handed to
+  `omarchy-remarkable send` or `omarchy-remarkable doc fetch`, which run on their
+  own so the work finishes even if you close Strata. Strata only loads providers
+  from `~/.config/strata/providers/`, so `omarchy-remarkable strata add` puts a
+  copy there.
+  - The helper notes each file it sends or saves (path, size, date, document) in
+    `links.json`. That is what the badges read, and how `doc fetch` knows a file
+    is its own before replacing it.
+  - File dialogs come from the desktop portal, so they are whichever chooser your
+    desktop uses (Strata's, if Strata is your file manager); zenity is the
+    fallback.
   - Web import reads at most 20 MB of a page (8 MB per image), measured after
     decompression, and gives up on servers that send too slowly. Images are
     checked for their declared size, then decoded in a separate process with

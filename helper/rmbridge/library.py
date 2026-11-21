@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import secrets
+import shutil
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import cloud, config, render
+from . import cloud, config, links, render
 from .doc import Document, load
 
 LIBRARY_FILE = config.DATA_DIR / "library.json"
@@ -183,6 +187,68 @@ def export_document(doc_id: str, fmt: str, dest: Path | None = None, annotations
     raise ValueError(f"unknown format {fmt}")
 
 
+def _place(part: Path, dest: Path, base: str, doc_id: str) -> tuple[Path, bool]:
+    """Give the finished file its name in `dest`. A file already called that
+    is replaced only if `fetch_into` wrote it for this same document and it
+    has not been touched since; anything else is left alone and the new copy
+    gets a number."""
+    for n in range(1, 1000):
+        target = dest / (f"{base}.pdf" if n == 1 else f"{base} ({n}).pdf")
+        link = links.lookup(target)
+        if (link and link.get("way") == links.GOT and link.get("doc") == doc_id
+                and links.unchanged(target, link)):
+            os.replace(part, target)
+            return target, True
+        try:
+            os.link(part, target)  # fails if the name is taken, however it got taken
+        except FileExistsError:
+            continue
+        except OSError:  # a file system without hard links
+            if os.path.lexists(target):
+                continue
+            os.replace(part, target)
+            return target, False
+        os.unlink(part)
+        return target, False
+    raise ValueError(f"too many copies of {base} in {dest}")
+
+
+def fetch_into(doc_id: str, dest: Path) -> tuple[Path, bool]:
+    """Save a document as an annotated PDF into any folder on this computer.
+    Returns the file and whether it refreshed an earlier copy in place."""
+    if not dest.is_dir():
+        raise ValueError(f"{dest} is not a folder")
+    e, d = open_document(doc_id)
+    with tempfile.TemporaryDirectory(dir=config.TMP_DIR) as tmp:
+        made = render.export_pdf(d, Path(tmp) / "document.pdf")
+        # Copied in under a hidden name first, so the folder never shows half a file.
+        part = dest / f".{secrets.token_hex(6)}.part"
+        try:
+            shutil.copyfile(made, part)
+            target, updated = _place(part, dest, safe_name(d.name), doc_id)
+        finally:
+            part.unlink(missing_ok=True)
+    links.record(target, doc_id, links.GOT, folder=e.path.rsplit("/", 1)[0], modified=e.modified)
+    return target, updated
+
+
+def cmd_fetch(args: argparse.Namespace) -> dict:
+    from .cli import notify
+    dest = Path(args.dest).expanduser()
+    try:
+        target, updated = fetch_into(args.id, dest)
+    except Exception as e:  # started from a file manager: the notification is the only place to say so
+        if args.notify:
+            notify("Couldn't get it from reMarkable", str(e), urgency="critical")
+        if isinstance(e, cloud.NotPaired):
+            raise
+        return {"ok": False, "error": str(e)}
+    if args.notify:
+        notify("Updated from reMarkable" if updated else "Saved from reMarkable",
+               f"{target.name} in {dest.name or dest}")
+    return _ok(path=str(target), updated=updated)
+
+
 def cmd_export(args: argparse.Namespace) -> dict:
     paths = export_document(args.id, args.format, Path(args.dest).expanduser() if args.dest else None,
                             annotations=not args.no_annotations)
@@ -268,6 +334,11 @@ def register(sub) -> None:
     x.add_argument("--no-annotations", action="store_true")
     x.add_argument("--open", action="store_true", help="open the result afterwards")
     x.set_defaults(func=cmd_export)
+    x = dsub.add_parser("fetch", help="save an annotated PDF into any folder, never over a file that isn't its own")
+    x.add_argument("id")
+    x.add_argument("--dest", required=True)
+    x.add_argument("--notify", action="store_true", help="show a desktop notification when done")
+    x.set_defaults(func=cmd_fetch)
     x = dsub.add_parser("open")
     x.add_argument("id")
     x.set_defaults(func=cmd_open)

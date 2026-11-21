@@ -80,6 +80,7 @@ class FakeCloud:
 
     def send_file(self, src: Path, folder: str | None = None, name: str | None = None) -> dict:
         data = Path(src).read_bytes()
+        name = name or Path(src).stem  # as send_file names a document
         e = self.add(f"{folder}/{name}" if folder else name)
         self.uploads.append({"src": str(src), "folder": folder, "name": name, "bytes": data})
         return {"file": str(src), "id": e.id, "name": name, "folder": folder}

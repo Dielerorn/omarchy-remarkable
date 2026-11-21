@@ -21,7 +21,7 @@ from typing import Any, Callable
 from . import cloud, config
 
 FEATURE_MODULES = ["library", "send", "notes", "transcribe", "search", "web", "agenda",
-                   "printer", "mirror", "usb", "ssh", "desktop", "daemon"]
+                   "printer", "mirror", "usb", "ssh", "desktop", "strata", "daemon"]
 
 Handler = Callable[[argparse.Namespace], dict]
 

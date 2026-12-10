@@ -76,7 +76,13 @@ Flickable {
       RowLayout {
         visible: !!root.service && root.service.paired
         spacing: Style.spacing.lg
-        Button { text: "Check now"; iconText: G.refresh; bordered: true; onClicked: root.service.refresh() }
+        Button {
+          text: root.service && root.service.refreshing ? "Checking…" : "Check now"
+          iconText: G.refresh
+          bordered: true
+          iconSpinning: !!(root.service && root.service.refreshing)
+          onClicked: root.service.refresh()
+        }
         Button { text: "Disconnect this computer"; bordered: true; foreground: Commons.Color.urgent; onClicked: unpairDialog.open() }
       }
     }

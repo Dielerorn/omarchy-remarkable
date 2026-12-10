@@ -33,6 +33,9 @@ QtObject {
   property var printer: ({ running: false })
   property string job: ""
   property var queued: []
+  property bool polling: false
+  property int refreshRequestedSeq: 0
+  property int refreshHandledSeq: 0
   property var settings: ({})
   property var recentChanges: []
   property string lastJobError: ""
@@ -45,7 +48,8 @@ QtObject {
   readonly property var recent: documents.slice().sort(function (a, b) {
     return String(b.modified).localeCompare(String(a.modified))
   })
-  readonly property bool syncing: job !== "" || queued.length > 0
+  readonly property bool refreshing: polling || refreshRequestedSeq > refreshHandledSeq
+  readonly property bool syncing: refreshing || job !== "" || queued.length > 0
 
   // Shown briefly in the window/popout footer.
   property string notice: ""
@@ -86,6 +90,10 @@ QtObject {
       printer = ev.printer || printer
       job = ev.job || ""
       queued = ev.queued || []
+      polling = !!ev.polling
+      if (ev.refreshSeq !== undefined && ev.refreshSeq > refreshHandledSeq)
+        refreshHandledSeq = ev.refreshSeq
+      if (!refreshing) refreshTimeout.stop()
       if (ev.settings) settings = ev.settings
       break
     case "library":
@@ -128,6 +136,9 @@ QtObject {
     }
     onExited: function (code) {
       root.daemonUp = false
+      root.polling = false
+      root.refreshHandledSeq = root.refreshRequestedSeq
+      refreshTimeout.stop()
       root.daemonRestarts++
       restartTimer.restart()
     }
@@ -144,11 +155,22 @@ QtObject {
     onTriggered: root.notice = ""
   }
 
+  property Timer refreshTimeout: Timer {
+    interval: 30000
+    repeat: false
+    onTriggered: root.refreshHandledSeq = root.refreshRequestedSeq
+  }
+
   function tell(command) {
     if (daemon.running) daemon.write(command + "\n")
   }
 
-  function refresh() { tell("refresh") }
+  function refresh() {
+    if (!daemon.running) return
+    refreshRequestedSeq++
+    refreshTimeout.restart()
+    tell("refresh " + refreshRequestedSeq)
+  }
 
   // ---------------------------------------------------------- command runner
 
@@ -348,7 +370,7 @@ QtObject {
       return JSON.stringify({
         daemon: root.daemonUp, paired: root.paired, documents: root.documents.length,
         lastSync: root.lastSync, usb: root.usb, ssh: root.ssh, device: root.device,
-        printer: root.printer, job: root.job
+        printer: root.printer, job: root.job, refreshing: root.refreshing
       })
     }
   }

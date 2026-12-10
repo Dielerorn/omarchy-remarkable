@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "ui"
 import "ui/Glyphs.js" as G
 import "ui/Fmt.js" as Fmt
 
@@ -25,14 +26,16 @@ Panel {
   function busy(key) { var _ = service ? service.busyVersion : 0; return service ? service.isBusy(key) : false }
 
   function statusText() {
+    var _ = opened
     var s = service
     if (!s) return "Starting…"
     if (!s.daemonUp) return "Starting the helper…"
     if (!s.paired) return "Not connected — open the library to connect"
+    if (s.refreshing) return "Checking the cloud…"
     if (s.syncError === "not-paired") return "Cloud login expired"
     if (s.syncError) return "Offline"
     if (s.job) return Fmt.jobLabel(s.job)
-    return s.documents.length + " documents · synced " + Fmt.ago(s.lastSync)
+    return s.documents.length + " documents" + (s.lastSync ? " · synced " + Fmt.ago(s.lastSync) : "")
   }
 
   function openWindow(payload) {
@@ -119,10 +122,11 @@ Panel {
               }
             }
             trailingControl: Component {
-              PanelActionButton {
-                iconText: G.refresh
-                tooltipText: "Check the cloud now"
+              RefreshButton {
+                spinning: popup.visible && !!(root.service && root.service.refreshing)
+                tooltipText: spinning ? "Checking the cloud…" : "Check the cloud now"
                 foreground: root.panelForeground
+                fontFamily: root.fontFamily
                 onClicked: if (root.service) root.service.refresh()
               }
             }

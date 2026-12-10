@@ -105,9 +105,9 @@ Item {
         tooltipText: "Send files to this folder"
         onClicked: if (root.service) root.service.pickAndSend(root.service.entryById(root.folderId) ? String(root.service.entryById(root.folderId).path).replace(/^\//, "") : "")
       }
-      PanelActionButton {
-        iconText: G.refresh
-        tooltipText: "Check the cloud now"
+      RefreshButton {
+        spinning: !!(root.service && root.service.refreshing)
+        tooltipText: spinning ? "Checking the cloud…" : "Check the cloud now"
         onClicked: if (root.service) root.service.refresh()
       }
     }

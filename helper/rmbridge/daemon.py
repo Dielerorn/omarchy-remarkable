@@ -49,6 +49,11 @@ class Daemon:
         self.last_poll = 0.0
         self.last_sync: float | None = None
         self.sync_error: str | None = None
+        self.polling = False
+        self.refresh_lock = threading.Lock()
+        self.refresh_requested = False
+        self.refresh_seq = 0
+        self.refresh_done_seq = 0
         self.usb: dict = {"connected": False, "webInterface": False}
         self.device: dict | None = None
         self.ssh_ok = False
@@ -112,10 +117,16 @@ class Daemon:
                 self.stop.set()
                 self.wake.set()
                 return
-            if cmd == "refresh":
-                self.last_poll = 0
-                self.last_ssh = 0
-                self.last_info = 0
+            if cmd == "refresh" or cmd.startswith("refresh "):
+                parts = cmd.split(None, 1)
+                seq = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else None
+                with self.refresh_lock:
+                    if seq is not None:
+                        self.refresh_seq = max(self.refresh_seq, seq)
+                    self.refresh_requested = True
+                    self.last_poll = 0
+                    self.last_ssh = 0
+                    self.last_info = 0
             elif cmd == "usb-backup":
                 self.queue_usb_backup()
             elif cmd == "mirror":
@@ -151,59 +162,71 @@ class Daemon:
             printer=self.printer_state,
             job=self.running_job,
             queued=sorted(self.queued),
+            polling=self.polling,
+            refreshSeq=self.refresh_done_seq,
             settings=self.settings,
         )
 
     # -------------------------------------------------------------- cloud
 
-    def poll_library(self) -> None:
+    def poll_library(self, manual: bool = False, seq: int = 0) -> None:
         if not cloud.is_paired():
-            if self.sync_error != "not-paired":
-                self.sync_error = "not-paired"
+            changed = self.sync_error != "not-paired"
+            self.sync_error = "not-paired"
+            if seq > self.refresh_done_seq:
+                self.refresh_done_seq = seq
+                changed = True
+            if changed or manual:
                 self.emit_status()
             return
         from .library import save_library_cache, cached_entries
+        self.polling = True
+        self.emit_status()
         try:
-            lib = cloud.library()
-        except cloud.NotPaired:
-            self.sync_error = "not-paired"
-            self.emit_status()
-            return
-        except Exception as e:
-            self.sync_error = str(e)
-            self.emit_status()
-            return
-        save_library_cache(lib)
-        self.sync_error = None
-        self.last_sync = time.time()
-        docs = {e.id: e for e in lib.documents()}
-        changes = []
-        if self.have_snapshot:
-            mine = cloud.self_writes()
-            for doc_id, e in docs.items():
-                before = self.snapshot.get(doc_id)
-                if before == e.modified:
-                    continue
-                kind = "new" if before is None else "changed"
-                changes.append({"id": doc_id, "name": e.name, "path": e.path, "kind": kind, "self": doc_id in mine})
-            for doc_id in self.snapshot:
-                if doc_id not in docs:
-                    changes.append({"id": doc_id, "kind": "removed"})
-        self.snapshot = {i: e.modified for i, e in docs.items()}
-        first = not self.have_snapshot
-        self.have_snapshot = True
-        self.emit("library", entries=cached_entries(), changes=changes, initial=first)
+            try:
+                lib = cloud.library()
+            except cloud.NotPaired:
+                self.sync_error = "not-paired"
+                return
+            except Exception as e:
+                self.sync_error = str(e)
+                return
+            save_library_cache(lib)
+            self.sync_error = None
+            self.last_sync = time.time()
+            docs = {e.id: e for e in lib.documents()}
+            changes = []
+            if self.have_snapshot:
+                mine = cloud.self_writes()
+                for doc_id, e in docs.items():
+                    before = self.snapshot.get(doc_id)
+                    if before == e.modified:
+                        continue
+                    kind = "new" if before is None else "changed"
+                    changes.append({"id": doc_id, "name": e.name, "path": e.path, "kind": kind, "self": doc_id in mine})
+                for doc_id in self.snapshot:
+                    if doc_id not in docs:
+                        changes.append({"id": doc_id, "kind": "removed"})
+            self.snapshot = {i: e.modified for i, e in docs.items()}
+            first = not self.have_snapshot
+            self.have_snapshot = True
+            self.emit("library", entries=cached_entries(), changes=changes, initial=first)
 
-        foreign = [c for c in changes if c["kind"] != "removed" and not c.get("self")]
-        if foreign and self.settings.get("notifyNewNotes"):
-            if len(foreign) == 1:
-                c = foreign[0]
-                self.notify("New on your reMarkable" if c["kind"] == "new" else "Updated on your reMarkable", c["name"])
-            else:
-                names = ", ".join(c["name"] for c in foreign[:3])
-                self.notify(f"{len(foreign)} documents changed on your reMarkable", names + ("…" if len(foreign) > 3 else ""))
-        if changes or first:
-            self.after_library_change(lib, first)
+            foreign = [c for c in changes if c["kind"] != "removed" and not c.get("self")]
+            if foreign and self.settings.get("notifyNewNotes"):
+                if len(foreign) == 1:
+                    c = foreign[0]
+                    self.notify("New on your reMarkable" if c["kind"] == "new" else "Updated on your reMarkable", c["name"])
+                else:
+                    names = ", ".join(c["name"] for c in foreign[:3])
+                    self.notify(f"{len(foreign)} documents changed on your reMarkable", names + ("…" if len(foreign) > 3 else ""))
+            if changes or first:
+                self.after_library_change(lib, first)
+        finally:
+            self.polling = False
+            if seq > self.refresh_done_seq:
+                self.refresh_done_seq = seq
+            self.emit_status()
 
     def after_library_change(self, lib: cloud.Library, first: bool) -> None:
         if self.settings.get("mirrorEnabled"):
@@ -416,16 +439,23 @@ class Daemon:
         threading.Thread(target=self.stdin_reader, daemon=True).start()
         self.emit_status()
         while not self.stop.is_set():
+            self.wake.clear()
             mtime = self._settings_mtime()
             if mtime != self.settings_mtime:
                 self.settings_mtime = mtime
                 self.settings = config.load_settings()
                 self.emit_status()
             now = time.time()
+            with self.refresh_lock:
+                manual_refresh = self.refresh_requested
+                target_seq = self.refresh_seq
+                self.refresh_requested = False
+                last_poll = self.last_poll
             try:
-                if now - self.last_poll >= max(30, int(self.settings.get("pollSeconds", 90))):
-                    self.last_poll = now
-                    self.poll_library()
+                if manual_refresh or now - last_poll >= max(30, int(self.settings.get("pollSeconds", 90))):
+                    with self.refresh_lock:
+                        self.last_poll = now
+                    self.poll_library(manual=manual_refresh, seq=target_seq)
                 self.check_usb()
                 self.check_ssh()
                 self.check_send_folder()
@@ -434,7 +464,6 @@ class Daemon:
             except Exception as e:
                 self.emit("error", error=str(e), trace=traceback.format_exc(limit=3))
             self.wake.wait(TICK)
-            self.wake.clear()
         self.stop_printer()
 
 

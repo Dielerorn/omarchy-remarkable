@@ -111,6 +111,7 @@ Item {
                 if (!s) return "Starting…"
                 if (!s.daemonUp) return "Starting the helper…"
                 if (!s.paired) return "Not connected"
+                if (s.refreshing) return "Checking the cloud…"
                 if (s.syncError) return "Offline"
                 if (s.job) return Fmt.jobLabel(s.job)
                 return s.documents.length + " documents"
@@ -138,10 +139,11 @@ Item {
           Layout.fillWidth: true
           spacing: Style.spacing.sm
           StatusChip {
-            icon: root.service && root.service.paired && !root.service.syncError ? G.cloudOk : G.cloudOff
+            icon: root.service && root.service.refreshing ? G.cloudSync : (root.service && root.service.paired && !root.service.syncError ? G.cloudOk : G.cloudOff)
             text: {
               var s = root.service
               if (!s || !s.paired) return "Cloud: not connected"
+              if (s.refreshing) return "Cloud: checking…"
               if (s.syncError) return "Cloud: " + (s.syncError === "not-paired" ? "login expired" : "offline")
               return s.lastSync ? "Synced " + Fmt.ago(s.lastSync) : "Cloud connected"
             }
